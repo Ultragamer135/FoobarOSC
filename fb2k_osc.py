@@ -1,36 +1,34 @@
 import time
-import requests
+import dbus
 from pythonosc.udp_client import SimpleUDPClient
 from datetime import datetime
 
 # Configuration constants
-BEEFWEB_URL = "http://localhost:8880"
 OSC_HOST = "127.0.0.1"
 OSC_PORT = 9000
 POLL_INTERVAL = 1.0
-HTTP_TIMEOUT = 3.0
 
-def get_now_playing():
-    try:
-        resp = session.get(f"{BEEFWEB_URL}/api/query?player=true&trcolumns=%25artist%25,%25title%25,%25album%25", timeout=HTTP_TIMEOUT)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException as e:
-        print("Error fetching now-playing from BeefWeb:", e)
-        return None
+def find_player(bus):
+    players = sorted(name for name in bus.list_names()
+                     if name.startswith("org.mpris.MediaPlayer2."))
+    if not players:
+        raise RuntimeError("No MPRIS player found")
+    return bus.get_object(players[0], "/org/mpris/MediaPlayer2")
 
-def extract_track_info(data):
-    cols = data.get("player", {}).get("activeItem", {}).get("columns", [])
-    try:
-        return { "artist": cols[0], "title": cols[1], "album": cols[2], "display": f"{cols[0]} - {cols[1]}" }
-    except IndexError:
-        print("Unexpected column format in track info:", cols)
-        return None
+def get_now_playing(player):
+    return dbus.Interface(player, "org.freedesktop.DBus.Properties").Get(
+        "org.mpris.MediaPlayer2.Player", "Metadata")
+
+def extract_track_info(metadata):
+    artist = metadata.get("xesam:artist", ["Unknown Artist"])
+    title = metadata.get("xesam:title", "Unknown")
+    album = metadata.get("xesam:album", "Unknown Album")
+    artist = artist[0] if artist else "Unknown Artist"
+    return {"artist": artist, "title": title, "album": album,
+            "display": f"{artist} - {title}"}
 
 if __name__ == "__main__":
-    # use module-level constants (no per-instance poll/timeout)
-    session = requests.Session()
-    session.headers.update({"Accept": "application/json"})
+    player = find_player(dbus.SessionBus())
     last_track = None
 
     try:
@@ -40,10 +38,10 @@ if __name__ == "__main__":
     except Exception as e:
         print("Failed to initialize OSC client:", e)
         raise
-    print(f"Starting foobar2000 OSC bridge (BeefWeb: {BEEFWEB_URL})")
+    print("Starting MPRIS OSC bridge")
     try:
         while True:
-            track = extract_track_info(get_now_playing())
+            track = extract_track_info(get_now_playing(player))
             if track:
                 display = track['display'] or ""
                 payload = [
